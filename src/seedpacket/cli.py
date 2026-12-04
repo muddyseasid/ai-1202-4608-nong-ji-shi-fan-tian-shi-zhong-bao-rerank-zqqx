@@ -75,10 +75,17 @@ def build_sed_parser() -> argparse.ArgumentParser:
     p_stage.add_argument("--input", required=True, help="待暂存 JSON 数组文件路径")
     p_stage.add_argument("--at", default="2026-12-02T11:00:00Z", help="操作时间戳")
 
-    p_pub = sub.add_parser("publish", help="按预期世代乐观锁签发暂存批次")
+    p_replay = sub.add_parser("replay", help="发布前用同一组留样回放暂存批次，输出发布判定证据（不签发正式回执）")
+    p_replay.add_argument("--batch-id", required=True, help="待回放的暂存批次编号")
+    p_replay.add_argument("--at", default="2026-12-02T11:00:00Z", help="回放评估时间戳")
+    p_replay.add_argument("--holdout", default=None, help="留样查询集 JSON 路径（默认 sample_data/release_holdout.json）")
+
+    p_pub = sub.add_parser("publish", help="通过留样回放闸门后按预期世代乐观锁签发暂存批次")
     p_pub.add_argument("--batch-id", required=True, help="暂存批次编号")
     p_pub.add_argument("--expected-gen", type=int, required=True, help="预期当前目录世代号")
     p_pub.add_argument("--at", default="2026-12-02T11:05:00Z", help="操作时间戳")
+    p_pub.add_argument("--holdout", default=None, help="留样查询集 JSON 路径（默认 sample_data/release_holdout.json）")
+    p_pub.add_argument("--evidence-id", default=None, help="复用此前已签发的留样回放证据编号")
 
     p_rest = sub.add_parser("restore", help="按预期世代乐观锁回滚至历史目录快照")
     p_rest.add_argument("--target-gen", type=int, required=True, help="目标历史快照世代号")
@@ -200,7 +207,25 @@ def run_sed_cli(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         if ns.command == "publish":
-            _print_sed_json(pipe.publish_sed_catalog_batch(ns.batch_id, ns.expected_gen, ns.at))
+            _print_sed_json(
+                pipe.publish_sed_catalog_batch(
+                    ns.batch_id,
+                    ns.expected_gen,
+                    ns.at,
+                    holdout_path=Path(ns.holdout) if ns.holdout else None,
+                    evidence_id=ns.evidence_id,
+                )
+            )
+            return 0
+
+        if ns.command == "replay":
+            _print_sed_json(
+                pipe.replay_sed_catalog_batch(
+                    ns.batch_id,
+                    ns.at,
+                    holdout_path=Path(ns.holdout) if ns.holdout else None,
+                )
+            )
             return 0
 
         if ns.command == "restore":

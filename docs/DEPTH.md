@@ -16,6 +16,7 @@
 | M5 | 墒情观测双时点特征 | 读取双时点合规的田间墒情与发芽率观测并提供兜底。 | `src/seedpacket/soil_moisture_feed/contracts.py`, `src/seedpacket/soil_moisture_feed/field_sensors.py`, `src/seedpacket/soil_moisture_feed/service.py` | `tests/test_soil_moisture_feed.py` |
 | M6 | 科属配额与时效重排 | 通过防溢出校准与最大余额科属配额保证品类覆盖。 | `src/seedpacket/seasonal_reranker/contracts.py`, `src/seedpacket/seasonal_reranker/quota_diversity.py`, `src/seedpacket/seasonal_reranker/service.py` | `tests/test_seasonal_reranker.py` |
 | M7 | 试种申领回执审计 | 签发绑定检疫与名录世代的试种单并拦截过期回读。 | `src/seedpacket/trial_manifest/contracts.py`, `src/seedpacket/trial_manifest/seed_receipt.py`, `src/seedpacket/trial_manifest/service.py` | `tests/test_trial_manifest.py` |
+| M8 | 发布前留样回放闸门 | 同一组留样对照现行/待上线名录的召回与重排，拦截塌陷并绑定世代发布。 | `src/seedpacket/release_gate/contracts.py`, `src/seedpacket/release_gate/replay.py`, `src/seedpacket/release_gate/service.py` | `tests/test_release_gate.py` |
 
 ## 深度陷阱登记表
 
@@ -33,3 +34,6 @@
 | TRAP-50 | 监测实验分组流量配比偏斜（SRM）及异常失败率，超阈值立即触发护栏告警与熔断 | `src/seedpacket/soil_moisture_feed/field_sensors.py` | `tests/test_soil_moisture_feed.py::TestSeedBatchTelemetry::test_srm_guardrail_breach_detection` |
 | TRAP-53 | 上游词典、目录、禁售或遥测任一变更均推进对应世代位并向回执与审计模块实时传播 | `src/seedpacket/trial_manifest/service.py` | `tests/test_trial_manifest.py::TestSeedBatchAudit::test_edition_vector_propagation` |
 | TRAP-54 | 脏查询、空白字符或过期凭据进入请求链时优雅退化并返回清晰可观测状态，不崩溃 | `src/seedpacket/crop_normalizer/service.py` | `tests/test_crop_normalizer.py::TestSeedBatchLexicon::test_dirty_query_graceful_degradation` |
+| TRAP-58 | 发布前留样在同一查询上并行回放现行与待上线名录；召回或结果塌陷、多科属退化至单科属均拦截发布 | `src/seedpacket/release_gate/replay.py` | `tests/test_release_gate.py::TestReplayClassification` |
+| TRAP-59 | 回放结论绑定四维世代与批次/留样摘要；检疫等上游更新后旧结论失效，需重算才可发布 | `src/seedpacket/release_gate/service.py` | `tests/test_release_gate.py::TestReleaseGatePipeline::test_stale_replay_after_quarantine_update_must_recompute` |
+| TRAP-60 | 回放仅产出判断证据，不签发正式试种回执（authority=replay_only、不写回执台账） | `src/seedpacket/release_gate/service.py` | `tests/test_release_gate.py::TestReleaseGatePipeline::test_replay_passes_healthy_batch_and_issues_no_formal_receipt` |

@@ -188,6 +188,40 @@ class TestSeedBatchEndToEnd(unittest.TestCase):
         st400, _ = self._http("POST", "/api/v1/catalog/stage", {"batch_id": "bad", "rows": "not-a-list"})
         self.assertEqual(st400, 400)
 
+    def test_http_replay_gate_blocks_and_publish_after_recompute(self) -> None:
+        responsive = {
+            "item_id": "SED-801",
+            "title": "水稻育秧盘 禾本科X1",
+            "zone": "禾本科",
+            "code": "RC-01",
+            "tags": ["水稻", "育秧"],
+            "base_metric": 0.1,
+            "base_score": 0.1,
+            "window_start": "2026-01-01T00:00:00Z",
+            "window_end": "2027-04-01T00:00:00Z",
+        }
+        rows = [dict(responsive, item_id=f"SED-{n}", title=f"水稻育秧盘 禾本科X{n}", code=f"RC-{n}") for n in (801, 802, 803, 804, 806)]
+        st, _ = self._http("POST", "/api/v1/catalog/stage", {"batch_id": "e2e-gate", "rows": rows, "at": "2026-12-02T11:10:00Z"})
+        self.assertEqual(st, 200)
+
+        st_replay, ev = self._http("GET", "/api/v1/catalog/replay/e2e-gate?at=2026-12-02T11:11:00Z")
+        self.assertEqual(st_replay, 200)
+        self.assertEqual(ev["verdict"], "SED_REPLAY_BLOCK")
+        self.assertEqual(ev["authority"], "replay_only")
+        self.assertFalse(ev["formal_receipt_issued"])
+        self.assertIsNone(ev["receipt_id"])
+
+        st_pub, blocked = self._http(
+            "POST", "/api/v1/catalog/publish", {"batch_id": "e2e-gate", "expected_generation": 1, "at": "2026-12-02T11:12:00Z"}
+        )
+        self.assertEqual(st_pub, 409)
+        self.assertEqual(blocked["error"], "SED_REPLAY_BLOCKED")
+        self.assertFalse(blocked["replay"]["passed"])
+
+        st_view, readback = self._http("GET", f"/api/v1/replay/{ev['evidence_id']}")
+        self.assertEqual(st_view, 200)
+        self.assertEqual(readback["status"], "SED_REPLAY_BLOCK")
+
 
 if __name__ == "__main__":
     unittest.main()

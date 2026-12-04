@@ -14,6 +14,13 @@ from seedpacket.plot_recall.service import SeedBatchRecallService
 from seedpacket.soil_moisture_feed.service import SeedBatchTelemetryService
 from seedpacket.seasonal_reranker.service import SeedBatchRankerService
 from seedpacket.trial_manifest.service import SeedBatchAuditService, SeedBatchStaleReceiptError
+from seedpacket.release_gate.contracts import SeedBatchReleaseEvidence
+from seedpacket.release_gate.service import (
+    SeedBatchReplayGateService,
+    SeedBatchReplayBlockedError,
+    sed_build_replay_queries,
+)
+from seedpacket.seed_loader import load_sed_release_holdout
 
 
 class VarietyTrialPipeline:
@@ -30,6 +37,7 @@ class VarietyTrialPipeline:
         self.sed_telemetry = SeedBatchTelemetryService(conn)
         self.sed_ranker = SeedBatchRankerService(conn)
         self.sed_audit = SeedBatchAuditService(conn)
+        self.sed_replay_gate = SeedBatchReplayGateService(conn)
 
     def read_sed_status(self) -> Dict[str, Any]:
         """汇总数据库模式、表记录数、四维世代与熔断状态。"""
@@ -134,15 +142,81 @@ class VarietyTrialPipeline:
             summary = self.sed_catalog.stage_sed_batch(batch_id, rows, at)
             return summary.serialize_sed_stage()
 
+    def replay_sed_catalog_batch(
+        self,
+        batch_id: str,
+        at: str,
+        holdout: Optional[Dict[str, Any]] = None,
+        holdout_path: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """发布前用同一组留样并行回放现行名录与待上线名录，产出判定证据（不签发正式回执）。"""
+        with self.sed_lock:
+            queries = sed_build_replay_queries(
+                holdout if holdout is not None else load_sed_release_holdout(holdout_path)
+            )
+            evidence = self.sed_replay_gate.evaluate_sed_batch(batch_id, queries, at)
+            self.sed_replay_gate.save_sed_evidence(evidence, at)
+            return evidence.serialize_sed_evidence()
+
     def publish_sed_catalog_batch(
         self,
         batch_id: str,
         expected_generation: int,
         at: str,
+        holdout: Optional[Dict[str, Any]] = None,
+        holdout_path: Optional[Path] = None,
+        evidence_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """通过留样回放闸门后按乐观锁签发批次，并在响应中给出判定理由。"""
         with self.sed_lock:
-            edition = self.sed_catalog.publish_sed_batch(batch_id, expected_generation, at)
-            return edition.serialize_sed_edition()
+            staged = self.sed_catalog.list_sed_staged_batch(batch_id)
+            if not staged:
+                raise ValueError(f"SED_EMPTY_STAGE_BATCH: {batch_id}")
+            if evidence_id:
+                evidence_doc = self.sed_replay_gate.validate_sed_evidence(evidence_id, batch_id, staged)
+            else:
+                queries = sed_build_replay_queries(
+                    holdout if holdout is not None else load_sed_release_holdout(holdout_path)
+                )
+                evidence = self.sed_replay_gate.evaluate_sed_batch(batch_id, queries, at)
+                self.sed_replay_gate.save_sed_evidence(evidence, at)
+                evidence_doc = evidence.serialize_sed_evidence()
+
+            decision = self.sed_replay_gate.build_sed_release_decision(evidence_doc, "holdout_replay")
+            if not decision["passed"]:
+                blocked = SeedBatchReleaseEvidence(
+                    sed_evidence_id=str(evidence_doc.get("evidence_id")),
+                    sed_batch_id=batch_id,
+                    sed_evaluated_at=str(evidence_doc.get("evaluated_at", at)),
+                    sed_verdict=str(evidence_doc.get("verdict")),
+                    sed_passed=False,
+                    sed_reasons=tuple(evidence_doc.get("reasons", [])),
+                    sed_editions=dict(evidence_doc.get("editions", {})),
+                    sed_batch_digest=str(evidence_doc.get("batch_digest", "")),
+                    sed_holdout_digest=str(evidence_doc.get("holdout_digest", "")),
+                    sed_holdout_source=str(evidence_doc.get("holdout_source", "custom")),
+                )
+                raise SeedBatchReplayBlockedError("SED_REPLAY_BLOCKED", blocked)
+
+            def _sed_revalidate(sed_staged: List[Any]) -> None:
+                self.sed_replay_gate.validate_sed_evidence(evidence_id or str(evidence_doc["evidence_id"]), batch_id, sed_staged)
+
+            edition = self.sed_catalog.publish_sed_batch(
+                batch_id,
+                expected_generation,
+                at,
+                sed_guard=_sed_revalidate,
+            )
+            payload = edition.serialize_sed_edition()
+            payload["release_decision"] = decision
+            return payload
+
+    def list_sed_replay_evidence(self, evidence_id: str) -> Dict[str, Any]:
+        with self.sed_lock:
+            doc = self.sed_replay_gate.load_sed_evidence(evidence_id)
+            if doc is None:
+                raise ValueError(f"SED_REPLAY_EVIDENCE_MISSING: {evidence_id}")
+            return doc
 
     def restore_sed_catalog_generation(
         self,
@@ -190,3 +264,4 @@ class VarietyTrialPipeline:
 
 SeedBatchPipelineConflictError = SeedBatchCatalogConflictError
 SeedBatchPipelineStaleReceiptError = SeedBatchStaleReceiptError
+SeedBatchPipelineReplayBlockedError = SeedBatchReplayBlockedError

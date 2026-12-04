@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from typing import Any, Dict, List, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from seedpacket.variety_books.contracts import SeedBatchCatalogItem, SeedBatchEditionRecord, SeedBatchStageSummary
 from seedpacket.variety_books.seed_editions import (
@@ -48,6 +48,14 @@ class SeedBatchCatalogService:
             )
             for r in sed_rows
         ]
+
+    def list_sed_staged_batch(self, sed_batch_id: str) -> List[SeedBatchCatalogItem]:
+        """读取某暂存批次当前有效的目录行（发布前留样回放与发布校验共用）。"""
+        sed_rows = self._sed_conn.execute(
+            "SELECT sed_snapshot_json FROM sed_staged_varieties WHERE sed_batch_id = ? ORDER BY seed_id ASC",
+            (sed_batch_id,),
+        ).fetchall()
+        return [sed_deserialize_catalog("[" + sed_raw + "]")[0] for (sed_raw,) in sed_rows]
 
     def stage_sed_batch(self, sed_batch_id: str, sed_rows: Sequence[Dict[str, Any]], sed_at: str) -> SeedBatchStageSummary:
         sed_bid = sed_batch_id.strip()
@@ -102,22 +110,26 @@ class SeedBatchCatalogService:
             ),
         )
 
-    def publish_sed_batch(self, sed_batch_id: str, sed_exp_gen: int, sed_at: str) -> SeedBatchEditionRecord:
+    def publish_sed_batch(
+        self,
+        sed_batch_id: str,
+        sed_exp_gen: int,
+        sed_at: str,
+        sed_guard: Optional[Callable[[List[SeedBatchCatalogItem]], None]] = None,
+    ) -> SeedBatchEditionRecord:
         sed_live = self.current_sed_cat_gen()
         if int(sed_exp_gen) != sed_live:
             raise SeedBatchCatalogConflictError(f"SED_STALE_GENERATION: expected={sed_exp_gen} live={sed_live}")
-        sed_staged = self._sed_conn.execute(
-            "SELECT sed_snapshot_json FROM sed_staged_varieties WHERE sed_batch_id = ? ORDER BY seed_id ASC",
-            (sed_batch_id,),
-        ).fetchall()
+        sed_staged = self.list_sed_staged_batch(sed_batch_id)
         if not sed_staged:
             raise ValueError(f"SED_EMPTY_STAGE_BATCH: {sed_batch_id}")
+        if sed_guard is not None:
+            sed_guard(sed_staged)
         with self._sed_conn:
             sed_has = self._sed_conn.execute("SELECT 1 FROM sed_catalog_snapshots WHERE sed_generation = ?", (sed_live,)).fetchone()
             if sed_has is None:
                 self._save_sed_snapshot(sed_live, "baseline", sed_at)
-            for (sed_pstr,) in sed_staged:
-                crop_pack = sed_deserialize_catalog("[" + sed_pstr + "]")[0]
+            for crop_pack in sed_staged:
                 self._upsert_sed_row(crop_pack)
             self._sed_conn.execute("DELETE FROM sed_staged_varieties WHERE sed_batch_id = ?", (sed_batch_id,))
             sed_next = sed_live + 1

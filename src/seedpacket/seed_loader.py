@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 
 DEFAULT_SED_SEED_REL = Path("sample_data/baseline_seed.json")
 DEFAULT_SED_DIRTY_REL = Path("sample_data/dirty_scenario.json")
+DEFAULT_SED_HOLDOUT_REL = Path("sample_data/release_holdout.json")
 
 
 def locate_sed_asset(rel_path: Path) -> Path:
@@ -25,6 +26,14 @@ def locate_sed_asset(rel_path: Path) -> Path:
 def load_sed_dirty_bundle(path: Optional[Path] = None) -> Dict[str, Any]:
     """读取脏数据演练包（含脏查询、零结果查询与含坏行的暂存批次）。"""
     target = Path(path) if path is not None else locate_sed_asset(DEFAULT_SED_DIRTY_REL)
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+def load_sed_release_holdout(path: Optional[Path] = None) -> Dict[str, Any]:
+    """读取发布前留样回放查询集（同一组查询对照现行名录与待上线名录）。"""
+    if path is not None and not Path(path).is_file():
+        raise ValueError(f"SED_HOLDOUT_NOT_FOUND: {path}")
+    target = Path(path) if path is not None else locate_sed_asset(DEFAULT_SED_HOLDOUT_REL)
     return json.loads(target.read_text(encoding="utf-8"))
 
 

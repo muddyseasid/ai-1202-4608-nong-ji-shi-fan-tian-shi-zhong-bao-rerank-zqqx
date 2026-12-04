@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from seedpacket.pipeline import (
     SeedBatchPipelineConflictError,
+    SeedBatchPipelineReplayBlockedError,
     SeedBatchPipelineStaleReceiptError,
     VarietyTrialPipeline,
 )
@@ -24,7 +25,9 @@ SED_ROUTES: Tuple[Dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/lexicon", "summary": "新增或更新词典规则并推进世代"},
     {"method": "GET", "path": "/api/v1/catalog", "summary": "列出在线主目录记录"},
     {"method": "POST", "path": "/api/v1/catalog/stage", "summary": "暂存目录变更批次并隔离坏行"},
-    {"method": "POST", "path": "/api/v1/catalog/publish", "summary": "按乐观锁签发暂存批次"},
+    {"method": "GET", "path": "/api/v1/catalog/replay/<batch_id>", "summary": "用留样回放暂存批次（不签发正式回执）"},
+    {"method": "GET", "path": "/api/v1/replay/<evidence_id>", "summary": "回读某次留样回放判定证据"},
+    {"method": "POST", "path": "/api/v1/catalog/publish", "summary": "通过留样回放闸门后按乐观锁签发暂存批次（附判定理由）"},
     {"method": "POST", "path": "/api/v1/catalog/restore", "summary": "按乐观锁回滚至历史目录世代"},
     {"method": "POST", "path": "/api/v1/restrictions", "summary": "设置或解除禁售/停权约束"},
     {"method": "POST", "path": "/api/v1/grants", "summary": "更新或撤销会话/文档访问授权"},
@@ -154,6 +157,31 @@ class SeedBatchRequestHandler(BaseHTTPRequestHandler):
             self._send_sed_json(HTTPStatus.OK, result)
             return
 
+        if route.startswith("/api/v1/catalog/replay/"):
+            bid = urllib.parse.unquote(route[len("/api/v1/catalog/replay/"):])
+            if "/" not in bid and bid:
+                try:
+                    res = self._pipe.replay_sed_catalog_batch(
+                        batch_id=bid,
+                        at=qs.get("at", ["2026-12-02T11:00:00Z"])[0] or "2026-12-02T11:00:00Z",
+                    )
+                except ValueError as exc:
+                    self._send_sed_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_sed_json(HTTPStatus.OK, res)
+                return
+
+        if route.startswith("/api/v1/replay/"):
+            eid = urllib.parse.unquote(route[len("/api/v1/replay/"):])
+            if "/" not in eid and eid:
+                try:
+                    doc = self._pipe.list_sed_replay_evidence(eid)
+                except ValueError as exc:
+                    self._send_sed_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                self._send_sed_json(HTTPStatus.OK, doc)
+                return
+
         if route.startswith("/api/v1/receipts/"):
             rid = urllib.parse.unquote(route[len("/api/v1/receipts/"):])
             if "/" not in rid and rid:
@@ -218,6 +246,8 @@ class SeedBatchRequestHandler(BaseHTTPRequestHandler):
                     batch_id=str(body.get("batch_id", "")),
                     expected_generation=int(body.get("expected_generation", 0)),
                     at=at,
+                    holdout=body.get("holdout") if isinstance(body.get("holdout"), dict) else None,
+                    evidence_id=str(body["evidence_id"]) if body.get("evidence_id") else None,
                 )
                 self._send_sed_json(HTTPStatus.OK, res)
                 return
@@ -269,6 +299,15 @@ class SeedBatchRequestHandler(BaseHTTPRequestHandler):
             self._send_sed_json(
                 HTTPStatus.NOT_FOUND,
                 {"error": "SED_ROUTE_NOT_FOUND", "path": route},
+            )
+        except SeedBatchPipelineReplayBlockedError as exc:
+            self._send_sed_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "SED_REPLAY_BLOCKED",
+                    "conflict": True,
+                    "replay": exc.sed_replay_payload,
+                },
             )
         except SeedBatchPipelineConflictError as exc:
             self._send_sed_json(HTTPStatus.CONFLICT, {"error": str(exc), "conflict": True})

@@ -31,7 +31,9 @@
 - `GET|POST /api/v1/varieties` → `200 OK`：执行主查询，返回 `recommended_varieties`、词典解析、可见性决策、召回轨迹、遥测摘要及绑定世代的 `receipt`。
 - `POST /api/v1/lexicon` → `200 OK` / `400 Bad Request`：写入或更新词典规则并递增 `lexicon` 世代。
 - `POST /api/v1/catalog/stage` → `200 OK`：校验待发布批次，合法行写入暂存表，非法行原样返回至 `rejected`。
-- `POST /api/v1/catalog/publish` → `200 OK` / `409 Conflict`：校验 `expected_generation` 乐观锁后签发新世代。
+- `GET /api/v1/catalog/replay/<batch_id>` → `200 OK` / `400 Bad Request`：用同一组留样查询并行回放现行名录与待上线名录，输出发布判定证据（仅回放，不签发正式试种回执）。
+- `GET /api/v1/replay/<evidence_id>` → `200 OK` / `404 Not Found`：回读某次留样回放判定证据。
+- `POST /api/v1/catalog/publish` → `200 OK` / `409 Conflict`：先过留样回放闸门，再校验 `expected_generation` 乐观锁后签发新世代；成功响应附 `release_decision` 判定理由，回放不通过返回 `409` 且不推进目录世代。请求体可带 `evidence_id` 复用已签发证据，或带 `holdout` 覆盖默认留样集。
 - `POST /api/v1/catalog/restore` → `200 OK` / `409 Conflict`：按历史快照恢复主目录并继续递增目录世代号，保留独立禁售约束。
 - `POST /api/v1/restrictions` / `POST /api/v1/grants` / `POST /api/v1/telemetry` → `200 OK`：分别推进 `restriction` / `telemetry` 世代。
 - `GET /api/v1/receipts/<receipt_id>` → `200 OK`（有效） / `409 Conflict`（世代已漂移） / `404 Not Found`。
@@ -44,3 +46,17 @@
 - `python3 -m seedpacket rerank-varieties --query "..." [--at ...] [--zone ...]`：执行单次查询并输出结构化 JSON。
 - `python3 -m seedpacket demo-dirty`：一键演示脏查询退化、零结果轨迹与坏行隔离。
 - `python3 -m seedpacket stage / publish / restore / verify-receipt / feedback`：直接从终端验证目录发布、回滚与回执防漂移。
+- `python3 -m seedpacket replay --batch-id ... [--holdout ...]`：发布前用留样回放暂存批次并输出判定证据；`publish` 默认先跑回放闸门，也可用 `--evidence-id` 复用已签发证据。
+
+## 5. 发布前留样回放闸门
+
+- **同组留样双名录回放**：默认留样集见 `sample_data/release_holdout.json`，同一查询在现行名录（`sed_active_varieties`）与待上线名录（现行目录叠加暂存批次的内存视图）上各跑一遍完整召回+重排，不改动在线目录。
+- **拦截规则**（`release_gate/replay.py`）：
+  - `SED_REPLAY_RECALL_COLLAPSE`（blocking）：现行能召回、待上线召回为空。
+  - `SED_REPLAY_RESULT_COLLAPSE`（blocking）：原本有匹配品种的查询在待上线名录变成空单。
+  - `SED_REPLAY_FAMILY_COLLAPSE`（blocking）：多科属结果退化到只剩一个科属，轮作选择不足。
+  - `SED_REPLAY_FAMILY_DIVERSITY_DROP` / `SED_REPLAY_RESULT_COUNT_DROP`（warning）：品类或条数收窄但未塌陷。
+  - `SED_REPLAY_EMPTY_QUERY_RECOVERED`（info）：空查询在待上线名录取回暖，不拦截。
+- **证据绑定世代与内容**：证据记录四维世代、批次摘要与留样摘要；检疫/词典/目录/遥测任一更新后旧结论失效，`publish` 返回 `409 SED_REPLAY_EVIDENCE_STALE`，需重新回放。
+- **不签发正式回执**：回放证据 `authority=replay_only`、`formal_receipt_issued=false`、`receipt_id=null`，不写入 `sed_issued_receipts`。
+- **判定理由**：发布成功时 `release_decision` 给出 verdict、evidence_id、query_count、blocking/warning/info 理由列表；被拦截时 `409` 体返回完整 `replay` 证据。
